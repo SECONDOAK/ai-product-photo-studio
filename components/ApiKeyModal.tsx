@@ -1,14 +1,15 @@
 
 import React, { useState, useEffect } from 'react';
 import { XCircleIcon } from './IconComponents';
+import { sendMagicLink } from '../services/auth';
 
-type ActiveTab = 'apiKey' | 'password';
+type ActiveTab = 'apiKey' | 'login';
+type LinkState = 'idle' | 'sending' | 'sent' | 'error';
 
 interface ApiKeyModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSave: (apiKey: string) => void;
-  onPasswordSuccess: () => void;
   trialOver?: boolean;
 }
 
@@ -16,20 +17,18 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
   isOpen,
   onClose,
   onSave,
-  onPasswordSuccess,
   trialOver = false
 }) => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('apiKey');
   const [apiKey, setApiKey] = useState('');
-  const [password, setPassword] = useState('');
-  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [email, setEmail] = useState('');
+  const [linkState, setLinkState] = useState<LinkState>('idle');
 
   useEffect(() => {
     if (isOpen) {
       const savedKey = localStorage.getItem('gemini-api-key') || '';
       setApiKey(savedKey);
-      setPassword('');
-      setPasswordError(null);
+      setLinkState('idle');
       setActiveTab('apiKey');
     }
   }, [isOpen]);
@@ -48,11 +47,19 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
     onSave(apiKey);
   };
 
-  const handlePasswordSubmit = () => {
-    if (password === 'Klinkhammer12') {
-      onPasswordSuccess();
-    } else {
-      setPasswordError("Incorrect password. Please try again.");
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+  // Accounts can't be created here, so an unknown email gets the same answer
+  // as a known one: nothing reveals who has access.
+  const handleSendLink = async () => {
+    if (!emailOk || linkState === 'sending') return;
+    setLinkState('sending');
+    try {
+      await sendMagicLink(email);
+      setLinkState('sent');
+    } catch (e) {
+      const message = String((e as Error)?.message ?? '');
+      setLinkState(/signup|not allowed|not found|user/i.test(message) ? 'sent' : 'error');
     }
   };
 
@@ -87,7 +94,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
         <div className="flex items-center justify-between border-b border-gray-700 bg-black/20 pr-4">
             <div className="flex">
                 <TabButton tabId="apiKey">Your API Key</TabButton>
-                <TabButton tabId="password">Log In</TabButton>
+                <TabButton tabId="login">Log In</TabButton>
             </div>
             <button
                 onClick={onClose}
@@ -106,7 +113,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
               </h2>
               <p className="text-gray-400 text-sm mb-6 leading-relaxed">
                 {trialOver
-                  ? "Your free generations are used up. To continue, provide your own Gemini API key or log in with a password."
+                  ? "Your free generations are used up. To continue, provide your own Gemini API key or log in."
                   : "Your key is stored only in your browser and is never sent to our servers. With your own key you also get access to 4K resolution."
                 }
               </p>
@@ -143,40 +150,54 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
             </div>
           )}
 
-          {activeTab === 'password' && (
+          {activeTab === 'login' && (
              <div>
                 <h2 id="modal-title" className="text-xl font-bold text-white mb-2">
                     Log In
                 </h2>
-                <p className="text-gray-400 text-sm mb-6 leading-relaxed">
-                    Enter the password to get full access to the studio.
-                </p>
-
-                <input
-                    type="password"
-                    value={password}
-                    onChange={(e) => {
-                        setPassword(e.target.value);
-                        setPasswordError(null);
-                    }}
-                    placeholder="Enter password"
-                    className={`w-full p-3 bg-black/50 border rounded-lg text-white placeholder-gray-500 focus:ring-1 focus:ring-white transition outline-none ${
-                        passwordError ? 'border-red-500 ring-red-500' : 'border-gray-600 focus:border-white'
-                    }`}
-                    aria-label="Password Input"
-                    onKeyDown={(e) => e.key === 'Enter' && handlePasswordSubmit()}
-                />
-                {passwordError && <p className="text-red-400 text-xs mt-2">{passwordError}</p>}
-
-                <div className="mt-6 flex justify-end">
+                {linkState === 'sent' ? (
+                  <div className="text-sm text-gray-300 leading-relaxed">
+                    <p>If <span className="text-white font-medium">{email.trim()}</span> has access, a sign-in link is on its way. Open it on this device.</p>
                     <button
-                        onClick={handlePasswordSubmit}
-                        disabled={!password.trim()}
-                        className="px-6 py-2.5 text-sm font-bold text-black bg-white rounded-lg hover:bg-gray-200 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                      onClick={() => setLinkState('idle')}
+                      className="mt-4 text-xs text-gray-500 hover:text-white underline transition-colors"
                     >
-                        Log In
+                      Use another email
                     </button>
-                </div>
+                  </div>
+                ) : (
+                  <>
+                    <p className="text-gray-400 text-sm mb-6 leading-relaxed">
+                        We'll email you a link that signs you in. No password needed.
+                    </p>
+                    <input
+                        type="email"
+                        value={email}
+                        onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (linkState === 'error') setLinkState('idle');
+                        }}
+                        placeholder="you@example.com"
+                        autoComplete="email"
+                        className={`w-full p-3 bg-black/50 border rounded-lg text-white placeholder-gray-500 focus:ring-1 focus:ring-white transition outline-none ${
+                            linkState === 'error' ? 'border-red-500 ring-red-500' : 'border-gray-600 focus:border-white'
+                        }`}
+                        aria-label="Email"
+                        onKeyDown={(e) => e.key === 'Enter' && handleSendLink()}
+                    />
+                    {linkState === 'error' && <p className="text-red-400 text-xs mt-2">Couldn't send the link. Try again in a minute.</p>}
+
+                    <div className="mt-6 flex justify-end">
+                        <button
+                            onClick={handleSendLink}
+                            disabled={!emailOk || linkState === 'sending'}
+                            className="px-6 py-2.5 text-sm font-bold text-black bg-white rounded-lg hover:bg-gray-200 disabled:bg-gray-700 disabled:text-gray-500 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                        >
+                            {linkState === 'sending' ? 'Sending…' : 'Send link'}
+                        </button>
+                    </div>
+                  </>
+                )}
             </div>
           )}
         </div>

@@ -1,5 +1,5 @@
 
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { Header } from './components/Header';
 import { ImageUploader } from './components/ImageUploader';
 import { StyleSelector } from './components/StyleSelector';
@@ -18,6 +18,7 @@ import { AspectRatioSelector } from './components/AspectRatioSelector';
 import { ResolutionSelector } from './components/ResolutionSelector';
 import { DrawingCanvas, DrawingCanvasHandle } from './components/DrawingCanvas';
 import heic2any from 'heic2any';
+import { signOut, useSession } from './services/auth';
 
 const FREE_GENERATIONS = 5;
 
@@ -51,9 +52,16 @@ const App: React.FC = () => {
   // API Key & Auth State
   const [apiKey, setApiKey] = useState<string>(localStorage.getItem('gemini-api-key') || '');
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
-  const [isUnlocked, setIsUnlocked] = useState<boolean>(() => {
-      return localStorage.getItem('gemini-app-unlocked') === 'true';
-  });
+  // Signed in with a magic link: the proxy decides what the account may do
+  const session = useSession();
+  const isUnlocked = !!session;
+  useEffect(() => {
+    // Left over from the old password login; it no longer unlocks anything
+    localStorage.removeItem('gemini-app-unlocked');
+  }, []);
+  useEffect(() => {
+    if (session) setIsApiKeyModalOpen(false);
+  }, [session]);
 
   // Trial State
   const [trialRemaining, setTrialRemaining] = useState<number>(() => {
@@ -69,7 +77,7 @@ const App: React.FC = () => {
   // Abort Controller
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  // User has full access if they have an API key or are unlocked via password
+  // User has full access if they have an API key or are signed in
   const hasFullAccess = !!(apiKey || isUnlocked);
   // User is in free trial mode (no key, not unlocked)
   const isTrialMode = !hasFullAccess;
@@ -91,17 +99,10 @@ const App: React.FC = () => {
     setIsApiKeyModalOpen(false);
   };
 
-  const handlePasswordSuccess = () => {
-    setIsUnlocked(true);
-    localStorage.setItem('gemini-app-unlocked', 'true');
-    setIsApiKeyModalOpen(false);
-  };
-
   const handleLogout = () => {
     setApiKey('');
-    setIsUnlocked(false);
     localStorage.removeItem('gemini-api-key');
-    localStorage.removeItem('gemini-app-unlocked');
+    void signOut();
   };
 
   const handleSelectModel = useCallback((model: ImageModelId) => {
@@ -625,7 +626,6 @@ const App: React.FC = () => {
         isOpen={isApiKeyModalOpen}
         onClose={() => setIsApiKeyModalOpen(false)}
         onSave={handleSaveKey}
-        onPasswordSuccess={handlePasswordSuccess}
         trialOver={trialExhausted}
       />
     </div>

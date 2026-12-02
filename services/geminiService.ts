@@ -1,4 +1,6 @@
 
+import { accessToken } from './auth';
+
 const PROXY_URL = process.env.GEMINI_PROXY_URL || 'https://gemini-proxy.ekdahl-simon.workers.dev';
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 
@@ -56,10 +58,16 @@ const generateWithRetry = async (
         signal,
       });
     } else {
-      // Call through Cloudflare proxy (no key needed)
+      // Call through Cloudflare proxy (no key needed). Signed in, the proxy
+      // checks the account and lifts the free-tier limits.
+      const token = await accessToken();
       response = await fetch(PROXY_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Secondoak-App': 'shotlab',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ model, contents, config }),
         signal,
       });
