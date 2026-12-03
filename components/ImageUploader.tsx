@@ -1,7 +1,7 @@
 
 import React, { useState, useRef, useCallback } from 'react';
 import { UploadIcon, XCircleIcon } from './IconComponents';
-import heic2any from 'heic2any';
+import { imageFileToDataUrl } from '../services/imageFile';
 
 interface ImageUploaderProps {
   label: string;
@@ -14,48 +14,24 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({ label, onImageUplo
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const processFile = useCallback(async (file: File | null) => {
     if (!file) return;
-
     setIsProcessing(true);
-    let fileToProcess: Blob = file;
-
-    // Check if HEIC and convert
-    if (file.type === 'image/heic' || file.name.toLowerCase().endsWith('.heic')) {
-        try {
-            const convertedBlob = await heic2any({
-                blob: file,
-                toType: 'image/jpeg',
-                quality: 0.9
-            });
-            // heic2any can return a single blob or an array of blobs. Handle both.
-            fileToProcess = Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob;
-        } catch (error) {
-            console.error("Error converting HEIC:", error);
-            setIsProcessing(false);
-            return; // Exit if conversion fails
-        }
+    setError(null);
+    try {
+      const dataUrl = await imageFileToDataUrl(file);
+      setImagePreview(dataUrl);
+      onImageUpload(dataUrl);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the image.');
+    } finally {
+      setIsProcessing(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
-
-    // Process valid image types (including the converted JPEG)
-    if (fileToProcess.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const base64String = reader.result as string;
-        setImagePreview(base64String);
-        onImageUpload(base64String);
-        setIsProcessing(false);
-         if (!showPreview && fileInputRef.current) {
-            fileInputRef.current.value = "";
-        }
-      };
-      reader.readAsDataURL(fileToProcess);
-    } else {
-        setIsProcessing(false);
-    }
-  }, [onImageUpload, showPreview]);
+  }, [onImageUpload]);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -160,7 +136,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({ label, onImageUplo
                             name={`file-upload-${previewId}`}
                             type="file"
                             className="sr-only"
-                            accept="image/*,.heic,.HEIC"
+                            accept="image/*,.heic,.heif"
                             onChange={handleFileChange}
                             ref={fileInputRef}
                         />
@@ -168,6 +144,7 @@ export const ImageUploader: React.FC<ImageUploaderProps> = ({ label, onImageUplo
                         <p className="">, drag & drop, or paste</p>
                     </div>
                     <p className="text-xs text-gray-600 mt-1">PNG, JPG, GIF, HEIC up to 10MB</p>
+                    {error && <p className="text-xs text-red-400 mt-1" role="alert">{error}</p>}
                 </>
               )}
             </>

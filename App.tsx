@@ -17,7 +17,7 @@ import { HistoryCarousel } from './components/HistoryCarousel';
 import { AspectRatioSelector } from './components/AspectRatioSelector';
 import { ResolutionSelector } from './components/ResolutionSelector';
 import { DrawingCanvas, DrawingCanvasHandle } from './components/DrawingCanvas';
-import heic2any from 'heic2any';
+import { imageFileToDataUrl } from './services/imageFile';
 import { signOut, useSession } from './services/auth';
 
 const FREE_GENERATIONS = 5;
@@ -349,22 +349,13 @@ const App: React.FC = () => {
     if (canvasRef.current) canvasRef.current.undo();
   };
 
-  // Helper: Process potential HEIC file
+  // Reference image for retouching; iPhone HEIC photos are converted to JPEG
   const processRetouchFile = async (file: File): Promise<string | null> => {
     try {
-        let fileToProcess: Blob = file;
-        if (file.type === 'image/heic' || file.name.toLowerCase().endsWith('.heic')) {
-             const convertedBlob = await heic2any({ blob: file, toType: 'image/jpeg', quality: 0.9 });
-            fileToProcess = Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob;
-        }
-        return new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result as string);
-            reader.readAsDataURL(fileToProcess);
-        });
+      return await imageFileToDataUrl(file);
     } catch (e) {
-        console.error("Failed to process file", e);
-        return null;
+      setError(e instanceof Error ? e.message : 'Could not load the image.');
+      return null;
     }
   };
 
@@ -554,7 +545,7 @@ const App: React.FC = () => {
                                         <PaperClipIcon className="w-4 h-4" />
                                     </button>
                                 )}
-                                <input type="file" ref={retouchFileInputRef} onChange={handleRetouchRefFileSelect} className="hidden" accept="image/*,.heic,.HEIC" />
+                                <input type="file" ref={retouchFileInputRef} onChange={handleRetouchRefFileSelect} className="hidden" accept="image/*,.heic,.heif" />
                              </div>
 
                             <input type="text" value={retouchPrompt} onChange={(e) => setRetouchPrompt(e.target.value)} onPaste={handleRetouchPaste} placeholder={isMaskingMode ? "Edit selection..." : "Retouch (Ctrl+V to paste image)..."} className="flex-grow p-2.5 bg-gray-900 border border-gray-700 rounded-lg focus:ring-1 focus:ring-white focus:border-white transition text-sm text-white placeholder-gray-500 outline-none" onKeyDown={(e) => e.key === 'Enter' && !!retouchPrompt.trim() && handleRetouch()} />
