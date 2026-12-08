@@ -462,7 +462,7 @@ const App: React.FC = () => {
                                             <li key={res}>• {res} images ≈ {(MODEL_PRICES_USD[imageModel][res] * USD_TO_SEK).toFixed(2)} SEK</li>
                                         ))}
                                     </ul>
-                                    <p className="text-gray-500 text-xs uppercase tracking-wide">per image generation ({imageModel === 'gemini-nano-banana-2.1' ? 'Fast' : 'Pro'} model)</p>
+                                    <p className="text-gray-500 text-xs uppercase tracking-wide">per image generation ({imageModel === 'gemini-nano-banana-3' ? 'Fast' : 'Pro'} model)</p>
                                 </>
                             )}
                         </div>

@@ -10,9 +10,9 @@ interface ModelOption {
 
 const MODELS: ModelOption[] = [
   {
-    id: 'gemini-nano-banana-2.1',
+    id: 'gemini-nano-banana-3',
     label: 'Fast',
-    tagline: 'Latest · fastest',
+    tagline: 'Nano Banana 3 · fastest',
   },
   {
     id: 'gemini-3-pro-image-preview',
