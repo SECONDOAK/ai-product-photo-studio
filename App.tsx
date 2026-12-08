@@ -5,7 +5,10 @@ import { ImageUploader } from './components/ImageUploader';
 import { StyleSelector } from './components/StyleSelector';
 import { LoadingSpinner } from './components/LoadingSpinner';
 import { PhotoIcon, SparklesIcon, XCircleIcon, DownloadIcon, UndoIcon, PencilIcon, CoinIcon, InfoIcon, PaperClipIcon } from './components/IconComponents';
-import { generateProductPhoto, retouchImage, ImageModelId, DEFAULT_IMAGE_MODEL, MODEL_PRICES_USD, USD_TO_SEK } from './services/geminiService';
+import { generateProductPhoto, retouchImage, ImageModelId, DEFAULT_IMAGE_MODEL, MODEL_PRICES_USD, USD_TO_SEK, MODEL_FEATURES, TOOLS_MODEL, UPSCALE_4K_USD, sizeForImage, cutOutProduct, splitIntoLayers, upscaleImage } from './services/geminiService';
+import { BackgroundSelector } from './components/BackgroundSelector';
+import { ImageTools, ImageTool } from './components/ImageTools';
+import { LayersModal } from './components/LayersModal';
 import { ModelSelector } from './components/ModelSelector';
 import { StylePreset } from './types';
 import { STYLE_PRESETS } from './constants';
@@ -22,6 +25,14 @@ import { signOut, useSession } from './services/auth';
 
 const FREE_GENERATIONS = 5;
 
+const TOOL_LABELS: Record<ImageTool, string> = {
+  cutout: 'Removing background...',
+  layers: 'Splitting into layers... this can take a minute',
+  upscale: 'Upscaling to 4K...',
+};
+
+const TRANSPARENT_PROMPT = ' Render the product isolated on a fully transparent background: no backdrop, floor, table or surface, and no cast shadow on the ground. Keep natural studio lighting on the product itself.';
+
 const App: React.FC = () => {
   const [productImages, setProductImages] = useState<string[]>([]);
   const [referenceImage, setReferenceImage] = useState<string | null>(null);
@@ -34,6 +45,13 @@ const App: React.FC = () => {
     return saved === 'gemini-3-pro-image-preview' ? saved : DEFAULT_IMAGE_MODEL;
   });
   const [selectedStyle, setSelectedStyle] = useState<StylePreset | null>(null);
+  const [transparentBg, setTransparentBg] = useState<boolean>(() => localStorage.getItem('shotlab-transparent') === '1');
+  const transparentActive = transparentBg && MODEL_FEATURES[imageModel].transparent;
+  const [loadingLabel, setLoadingLabel] = useState<string | null>(null);
+  // Layers belong to the image they were made from; reopening them costs nothing
+  const [layers, setLayers] = useState<{ source: string; images: string[] } | null>(null);
+  const [isLayersOpen, setIsLayersOpen] = useState(false);
+  const [imageSize, setImageSize] = useState<{ w: number; h: number } | null>(null);
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [generationHistory, setGenerationHistory] = useState<string[]>([]);
   const [retouchBeforeImage, setRetouchBeforeImage] = useState<string | null>(null);
@@ -68,6 +86,20 @@ const App: React.FC = () => {
     const saved = localStorage.getItem('gemini-trial-remaining');
     return saved !== null ? parseInt(saved) : FREE_GENERATIONS;
   });
+
+  // Size of the current image: tools keep its resolution, upscale hides at 4K
+  useEffect(() => {
+    setImageSize(null);
+    if (!generatedImage) return;
+    const img = new Image();
+    img.onload = () => setImageSize({ w: img.naturalWidth, h: img.naturalHeight });
+    img.src = generatedImage;
+  }, [generatedImage]);
+
+  const handleTransparentChange = (value: boolean) => {
+    setTransparentBg(value);
+    localStorage.setItem('shotlab-transparent', value ? '1' : '0');
+  };
 
   // Masking State
   const [isMaskingMode, setIsMaskingMode] = useState(false);
@@ -130,6 +162,7 @@ const App: React.FC = () => {
         abortControllerRef.current = null;
     }
     setIsLoading(false);
+    setLoadingLabel(null);
     setError('Generation canceled by user.');
   }, []);
 
@@ -199,6 +232,10 @@ const App: React.FC = () => {
         combinedPrompt += ` Additional style guidance: ${selectedStyle.prompt}.`;
       }
 
+      if (transparentActive) {
+        combinedPrompt += TRANSPARENT_PROMPT;
+      }
+
       // If user has own API key, pass it directly. Otherwise proxy handles it.
       const result = await generateProductPhoto(
           productImages,
@@ -208,7 +245,8 @@ const App: React.FC = () => {
           resolution,
           abortController.signal,
           apiKey || undefined,
-          imageModel
+          imageModel,
+          transparentActive ? { background: 'transparent' } : {}
       );
 
       if (!abortController.signal.aborted) {
@@ -235,7 +273,7 @@ const App: React.FC = () => {
           abortControllerRef.current = null;
       }
     }
-  }, [productImages, referenceImage, selectedStyle, outputDescription, referenceAspects, aspectRatio, resolution, apiKey, isTrialMode, trialExhausted, trialRemaining, imageModel]);
+  }, [productImages, referenceImage, selectedStyle, outputDescription, referenceAspects, aspectRatio, resolution, apiKey, isTrialMode, trialExhausted, trialRemaining, imageModel, transparentActive]);
 
   const handleRetouch = useCallback(async () => {
     if (!generatedImage || !retouchPrompt.trim()) {
@@ -308,6 +346,79 @@ const App: React.FC = () => {
       }
     }
   }, [generatedImage, retouchPrompt, aspectRatio, resolution, isMaskingMode, retouchRefImage, apiKey, isTrialMode, trialExhausted, trialRemaining, imageModel]);
+
+  const longestSide = imageSize ? Math.max(imageSize.w, imageSize.h) : 1024;
+  const toolPrices = MODEL_PRICES_USD[TOOLS_MODEL];
+  const toolCosts: Record<ImageTool, number> = {
+    cutout: toolPrices[sizeForImage(longestSide)] * USD_TO_SEK,
+    // Usually a background and 3–5 objects; billed for what comes back
+    layers: toolPrices[sizeForImage(longestSide)] * 5 * USD_TO_SEK,
+    upscale: UPSCALE_4K_USD * USD_TO_SEK,
+  };
+  const lockedTools: ImageTool[] = isTrialMode ? ['layers', 'upscale'] : [];
+  const layerCount = layers && layers.source === generatedImage ? layers.images.length : null;
+
+  // Nano Banana 3 tools on the current image
+  const handleTool = useCallback(async (tool: ImageTool) => {
+    if (!generatedImage) return;
+    if (tool === 'layers' && layers?.source === generatedImage) {
+      setIsLayersOpen(true);
+      return;
+    }
+    if (trialExhausted || lockedTools.includes(tool)) {
+      setIsApiKeyModalOpen(true);
+      return;
+    }
+
+    const source = generatedImage;
+    setIsLoading(true);
+    setLoadingLabel(TOOL_LABELS[tool]);
+    setError(null);
+    setIsMaskingMode(false);
+
+    const abortController = new AbortController();
+    abortControllerRef.current = abortController;
+    const key = apiKey || undefined;
+
+    try {
+      const result =
+        tool === 'cutout' ? await cutOutProduct(source, longestSide, abortController.signal, key)
+        : tool === 'layers' ? await splitIntoLayers(source, abortController.signal, key)
+        : await upscaleImage(source, abortController.signal, key);
+      if (abortController.signal.aborted) return;
+
+      if (tool === 'layers') {
+        setLayers({ source, images: result.images });
+        setIsLayersOpen(true);
+      } else {
+        const image = result.images[0];
+        setRetouchBeforeImage(source);
+        setGeneratedImage(image);
+        setGenerationHistory(prev => [image, ...prev]);
+      }
+
+      if (isTrialMode) decrementTrial();
+      else setSessionCost(prev => prev + result.costUsd * USD_TO_SEK);
+    } catch (e: any) {
+      if (e.name === 'AbortError') return;
+      console.error(e);
+      setError(e instanceof Error ? e.message : 'Something went wrong.');
+    } finally {
+      if (abortControllerRef.current === abortController) {
+        setIsLoading(false);
+        setLoadingLabel(null);
+        abortControllerRef.current = null;
+      }
+    }
+  }, [generatedImage, layers, trialExhausted, isTrialMode, apiKey, longestSide, trialRemaining]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleUseLayer = useCallback((layer: string) => {
+    setIsLayersOpen(false);
+    setGeneratedImage(layer);
+    setGenerationHistory(prev => [layer, ...prev]);
+    setRetouchBeforeImage(null);
+    setIsMaskingMode(false);
+  }, []);
 
   const handleUndoRetouch = useCallback(() => {
     if (retouchBeforeImage) {
@@ -423,6 +534,7 @@ const App: React.FC = () => {
               <p className="text-gray-400 text-sm mb-4">Composition and style instructions (e.g., 'A single shoe, side view, on a marble surface'). Required if no image is uploaded.</p>
               <textarea value={outputDescription} onChange={(e) => setOutputDescription(e.target.value)} placeholder="Describe the composition and style..." className="w-full h-24 p-3 bg-gray-900 border border-gray-700 rounded-xl focus:ring-2 focus:ring-white focus:border-transparent transition text-sm text-white placeholder-gray-600 resize-none" rows={3} />
               <ModelSelector selectedModel={imageModel} onSelect={handleSelectModel} />
+              <BackgroundSelector transparent={transparentBg} onChange={handleTransparentChange} supported={MODEL_FEATURES[imageModel].transparent} />
               <AspectRatioSelector selectedAspectRatio={aspectRatio} onSelect={setAspectRatio} />
               <ResolutionSelector selectedResolution={resolution} onSelect={setResolution} selectedModel={imageModel} locked4K={isTrialMode} />
             </div>
@@ -490,7 +602,7 @@ const App: React.FC = () => {
                 {isLoading ? (
                   <div className="text-center">
                     <LoadingSpinner />
-                    <p className="mt-4 text-md font-medium text-white animate-pulse">Generating...</p>
+                    <p className="mt-4 text-md font-medium text-white animate-pulse">{loadingLabel ?? 'Generating...'}</p>
                   </div>
                 ) : (
                   isMaskingMode && generatedImage ? (
@@ -503,7 +615,7 @@ const App: React.FC = () => {
                     </div>
                   ) : generatedImage ? (
                     <div className="w-full h-full flex items-center justify-center">
-                      <img src={generatedImage} alt="Generated product" className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"/>
+                      <img src={generatedImage} alt="Generated product" className="max-w-full max-h-full object-contain rounded-lg shadow-2xl bg-checker"/>
                     </div>
                   ) : (
                     <div className="text-center text-gray-600">
@@ -523,6 +635,14 @@ const App: React.FC = () => {
                             <span>View & Download{retouchBeforeImage ? ' After Image' : ''}</span>
                         </button>
                     </div>
+
+                    <ImageTools
+                      onRun={handleTool}
+                      costs={toolCosts}
+                      locked={lockedTools}
+                      canUpscale={!!imageSize && longestSide < 4000}
+                      layerCount={layerCount}
+                    />
 
                     <div className="flex flex-col gap-2 p-2 bg-black/20 rounded-xl border border-gray-700 backdrop-blur-sm">
                         <div className="flex w-full gap-2 items-center">
@@ -611,6 +731,10 @@ const App: React.FC = () => {
 
       {isModalOpen && generatedImage && (
         <ImageModal isOpen={isModalOpen} imageUrl={generatedImage} onClose={() => setIsModalOpen(false)} filenamePrefix={filenamePrefix} onFilenameChange={setFilenamePrefix} />
+      )}
+
+      {isLayersOpen && layers && (
+        <LayersModal layers={layers.images} filenamePrefix={filenamePrefix} onUse={handleUseLayer} onClose={() => setIsLayersOpen(false)} />
       )}
 
       <ApiKeyModal

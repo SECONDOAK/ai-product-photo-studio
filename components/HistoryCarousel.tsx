@@ -27,7 +27,7 @@ export const HistoryCarousel: React.FC<HistoryCarouselProps> = ({ images, select
                 : 'border-gray-600 hover:border-primary-400'
             }`}
           >
-            <img src={image} alt={`Generated image ${index + 1}`} className="w-full h-full object-cover" />
+            <img src={image} alt={`Generated image ${index + 1}`} className="w-full h-full object-cover bg-checker" />
             {selectedImage === image && (
                 <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
                      <ZoomInIcon className="w-8 h-8 text-white drop-shadow-md" />

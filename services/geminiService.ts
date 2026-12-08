@@ -16,6 +16,7 @@ interface GeminiResponse {
     content?: { parts?: GeminiPart[] };
     finishReason?: string;
   }>;
+  usageMetadata?: { candidatesTokenCount?: number };
   error?: { message: string; code: number };
 }
 
@@ -118,6 +119,18 @@ export const MODEL_PRICES_USD: Record<ImageModelId, Record<string, number>> = {
 };
 export const USD_TO_SEK = 11;
 
+/** Image options only some models support. */
+export interface ImageOptions {
+  /** Nano Banana 3 only: real alpha channel instead of a backdrop (PNG out). */
+  background?: 'transparent';
+}
+
+// What each model can do beyond plain generation
+export const MODEL_FEATURES: Record<ImageModelId, { transparent: boolean }> = {
+  'gemini-nano-banana-3': { transparent: true },
+  'gemini-3-pro-image-preview': { transparent: false },
+};
+
 export const generateProductPhoto = async (
   productImagesBase64: string[],
   referenceImageBase64: string | null,
@@ -126,7 +139,8 @@ export const generateProductPhoto = async (
   resolution: string,
   signal?: AbortSignal,
   apiKey?: string,
-  modelId: ImageModelId = DEFAULT_IMAGE_MODEL
+  modelId: ImageModelId = DEFAULT_IMAGE_MODEL,
+  options: ImageOptions = {}
 ): Promise<string> => {
 
     const parts: GeminiPart[] = [];
@@ -152,6 +166,10 @@ export const generateProductPhoto = async (
 
     if (isHighRes) {
         config.imageConfig.imageSize = resolution;
+    }
+
+    if (options.background && MODEL_FEATURES[model].transparent) {
+        config.imageConfig.background = options.background;
     }
 
     try {
@@ -218,7 +236,8 @@ export const retouchImage = async (
     referenceImageBase64?: string,
     signal?: AbortSignal,
     apiKey?: string,
-    modelId: ImageModelId = DEFAULT_IMAGE_MODEL
+    modelId: ImageModelId = DEFAULT_IMAGE_MODEL,
+    options: ImageOptions = {}
   ): Promise<string> => {
 
     let finalPrompt = `Apply this edit to the FIRST image provided: ${retouchPrompt}. Do not change the product itself, only apply the requested stylistic adjustment. Maintain the original aspect ratio.`;
@@ -250,6 +269,10 @@ export const retouchImage = async (
 
     if (isHighRes) {
         config.imageConfig.imageSize = resolution;
+    }
+
+    if (options.background && MODEL_FEATURES[model].transparent) {
+        config.imageConfig.background = options.background;
     }
 
     try {
@@ -306,3 +329,85 @@ export const retouchImage = async (
       throw new Error("Failed to retouch photo. Please try again later.");
     }
   };
+
+// ---------------------------------------------------------------------------
+// Image tools: Nano Banana 3 features that work on the current image,
+// whichever model made it. Billed per output token.
+
+export const TOOLS_MODEL: ImageModelId = 'gemini-nano-banana-3';
+const TOOLS_USD_PER_TOKEN = 30 / 1_000_000;
+// Typical output for a 1K image (layers return 3–6 of these)
+export const TOOL_TOKENS_1K = 1120;
+export const UPSCALE_4K_USD = 0.113;
+export const toolCostSek = (usd: number) => usd * USD_TO_SEK;
+export const tokensToUsd = (tokens: number) => tokens * TOOLS_USD_PER_TOKEN;
+
+export interface ToolResult {
+  images: string[];
+  costUsd: number;
+}
+
+const runImageTool = async (
+  parts: GeminiPart[],
+  config: unknown,
+  signal?: AbortSignal,
+  apiKey?: string
+): Promise<ToolResult> => {
+  try {
+    const response = await generateWithRetry(TOOLS_MODEL, { parts }, config, signal, apiKey);
+    const candidate = response.candidates?.[0];
+    const images = (candidate?.content?.parts ?? [])
+      .filter(p => p.inlineData)
+      .map(p => `data:${p.inlineData!.mimeType};base64,${p.inlineData!.data}`);
+    if (!images.length) {
+      throw new Error(`No image was returned.${candidate?.finishReason ? ` Finish reason: ${candidate.finishReason}` : ''}`);
+    }
+    return { images, costUsd: tokensToUsd(response.usageMetadata?.candidatesTokenCount ?? 0) };
+  } catch (error: any) {
+    if (error.name === 'AbortError') throw error;
+    const msg = error?.message || String(error);
+    if (/503|overloaded|UNAVAILABLE/.test(msg)) throw new Error('The AI model is busy. Please try again in a moment.');
+    throw new Error(msg);
+  }
+};
+
+/** Size preset matching an image's longest side, so a tool keeps its resolution. */
+export const sizeForImage = (longestSide: number): '1K' | '2K' | '4K' =>
+  longestSide >= 3000 ? '4K' : longestSide >= 1500 ? '2K' : '1K';
+
+/** The main product, cut out on a transparent background (PNG). */
+export const cutOutProduct = (
+  imageBase64: string,
+  longestSide: number,
+  signal?: AbortSignal,
+  apiKey?: string
+) => {
+  const size = sizeForImage(longestSide);
+  return runImageTool(
+    [
+      fileToGenerativePart(imageBase64),
+      { text: 'Cut out the main product from this image on a transparent background. Keep the product exactly as it is: same shape, colors, materials, details and lighting. Remove everything else, including the surface it stands on.' },
+    ],
+    { imageConfig: { background: 'transparent', ...(size !== '1K' ? { imageSize: size } : {}) } },
+    signal,
+    apiKey
+  );
+};
+
+/** Splits an image into 3–6 full-size layers: the filled-in background first, then transparent objects. */
+export const splitIntoLayers = (imageBase64: string, signal?: AbortSignal, apiKey?: string) =>
+  runImageTool(
+    [fileToGenerativePart(imageBase64), { text: 'Decompose the layers in this image.' }],
+    { imageConfig: {} },
+    signal,
+    apiKey
+  );
+
+/** The same image at 4K. Takes no prompt, so nothing in the picture changes. */
+export const upscaleImage = (imageBase64: string, signal?: AbortSignal, apiKey?: string) =>
+  runImageTool(
+    [fileToGenerativePart(imageBase64)],
+    { imageConfig: { task: 'UPSCALE', imageSize: '4K' } },
+    signal,
+    apiKey
+  );

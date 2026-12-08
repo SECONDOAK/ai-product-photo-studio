@@ -18,6 +18,21 @@ const FORMAT_EXT: Record<ExportFormat, string> = {
 
 const SIZE_PRESETS = [2048, 1600, 1080, 800];
 
+/** True if any pixel is less than fully opaque (checked on a small copy). */
+const imageHasAlpha = (img: HTMLImageElement): boolean => {
+  if (!img.src.startsWith('data:image/png') && !img.src.startsWith('data:image/webp')) return false;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return false;
+  ctx.drawImage(img, 0, 0, size, size);
+  const data = ctx.getImageData(0, 0, size, size).data;
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 250) return true;
+  return false;
+};
+
 interface ImageModalProps {
   isOpen: boolean;
   imageUrl: string;
@@ -40,6 +55,8 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
   const [lockAspect, setLockAspect] = useState<boolean>(true);
   const [aspectRatio, setAspectRatio] = useState<number>(1);
   const [originalImage, setOriginalImage] = useState<HTMLImageElement | null>(null);
+  // Transparent images: preview on a checkerboard, export as PNG by default
+  const [hasAlpha, setHasAlpha] = useState(false);
 
   // WebP encoding support varies by browser — hide the option when unsupported
   const webpSupported = useMemo(() => {
@@ -73,6 +90,9 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
         setAspectRatio(currentAspect);
         setWidth(img.naturalWidth);
         setHeight(img.naturalHeight);
+        const alpha = imageHasAlpha(img);
+        setHasAlpha(alpha);
+        if (alpha) setSelectedFormat(f => (f === 'jpeg' ? 'png' : f));
     };
   }, [isOpen, imageUrl]);
 
@@ -134,6 +154,11 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
     const ctx = canvas.getContext('2d');
 
     if (ctx) {
+        // JPG has no alpha: put transparent images on white instead of black
+        if (hasAlpha && selectedFormat === 'jpeg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
+        }
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(originalImage, 0, 0, width, height);
@@ -171,7 +196,7 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
              <img
                 src={imageUrl}
                 alt="Preview"
-                className="max-w-full max-h-full object-contain shadow-2xl rounded-sm"
+                className={`max-w-full max-h-full object-contain shadow-2xl rounded-sm ${hasAlpha ? 'bg-checker' : ''}`}
                 style={{ maxHeight: '70vh' }}
              />
         </div>
@@ -226,6 +251,11 @@ export const ImageModal: React.FC<ImageModalProps> = ({ isOpen, imageUrl, onClos
                             </button>
                         ))}
                     </div>
+                    {hasAlpha && (
+                        <p className="text-xs text-gray-500 mt-1.5">
+                            {selectedFormat === 'jpeg' ? "JPG can't keep transparency: saved on white." : 'Transparent background is kept.'}
+                        </p>
+                    )}
                 </div>
 
                 {/* Size */}

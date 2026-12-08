@@ -1,15 +1,21 @@
 
 import React from 'react';
 
-const ASPECT_RATIOS = ['1:1', '4:3', '3:4', '16:9', '9:16'];
+// Supported by both models
+const ASPECT_RATIOS = ['1:1', '4:5', '5:4', '4:3', '3:4', '3:2', '2:3', '16:9', '9:16', '21:9'];
 
 // Miniature outline per ratio, scaled so the longest edge is 18px
 const MINIATURE_SIZES: Record<string, { w: number; h: number }> = {
   '1:1': { w: 15, h: 15 },
+  '4:5': { w: 14.4, h: 18 },
+  '5:4': { w: 18, h: 14.4 },
   '4:3': { w: 18, h: 13.5 },
   '3:4': { w: 13.5, h: 18 },
+  '3:2': { w: 18, h: 12 },
+  '2:3': { w: 12, h: 18 },
   '16:9': { w: 18, h: 10 },
   '9:16': { w: 10, h: 18 },
+  '21:9': { w: 18, h: 7.7 },
 };
 
 interface AspectRatioSelectorProps {
